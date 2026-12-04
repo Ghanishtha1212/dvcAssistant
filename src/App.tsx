@@ -99,14 +99,34 @@ export default function App() {
         });
 
         if (!response.ok) {
-          let errMessage = `Request failed (${response.status})`;
+          const rawBody = await response.text();
+          let errMessage = `Request failed (${response.status}${
+            response.statusText ? ` ${response.statusText}` : ''
+          })`;
+          let parsedJson: Record<string, unknown> | null = null;
           try {
-            const errData = await response.json();
-            if (errData?.error) errMessage = errData.error;
+            parsedJson = JSON.parse(rawBody) as Record<string, unknown>;
+            if (typeof parsedJson?.error === 'string' && parsedJson.error) {
+              errMessage = parsedJson.error;
+            }
           } catch {
-            // ignore json parse error
+            // non-JSON response (e.g., Vercel HTML/text 500 error)
           }
-          throw new Error(errMessage);
+
+          const debugPayload = {
+            endpoint: '/api/chat',
+            httpStatus: response.status,
+            statusText: response.statusText || null,
+            contentType: response.headers.get('content-type'),
+            vercelId: response.headers.get('x-vercel-id'),
+            serverDebug: parsedJson?.debug ?? null,
+            rawBodyPreview: parsedJson ? undefined : rawBody.slice(0, 600) || '(empty body)',
+            clientTimestamp: new Date().toISOString(),
+          };
+
+          const err = new Error(errMessage) as Error & { debugInfo?: string };
+          err.debugInfo = JSON.stringify(debugPayload, null, 2);
+          throw err;
         }
 
         if (!response.body) {
@@ -136,10 +156,15 @@ export default function App() {
                 text?: string;
                 done?: boolean;
                 error?: string;
+                debug?: unknown;
               };
 
               if (payload.error) {
-                throw new Error(payload.error);
+                const err = new Error(payload.error) as Error & { debugInfo?: string };
+                if (payload.debug) {
+                  err.debugInfo = JSON.stringify(payload.debug, null, 2);
+                }
+                throw err;
               }
 
               if (payload.text) {
@@ -169,6 +194,19 @@ export default function App() {
           err instanceof Error
             ? err.message
             : 'Unable to reach the college desk right now.';
+        const debugInfo =
+          err instanceof Error && 'debugInfo' in err && typeof (err as { debugInfo?: string }).debugInfo === 'string'
+            ? (err as { debugInfo?: string }).debugInfo
+            : JSON.stringify(
+                {
+                  endpoint: '/api/chat',
+                  errorName: err instanceof Error ? err.name : typeof err,
+                  message: errorMessage,
+                  clientTimestamp: new Date().toISOString(),
+                },
+                null,
+                2
+              );
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -176,6 +214,7 @@ export default function App() {
                   ...m,
                   content: m.content ? `${m.content}\n\n${errorMessage}` : errorMessage,
                   isError: !m.content,
+                  debugInfo,
                 }
               : m
           )

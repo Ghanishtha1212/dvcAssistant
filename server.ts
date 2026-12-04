@@ -29,7 +29,19 @@ async function startServer() {
   fetchLiveCollegePages(false).catch(() => {});
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'dang-valley-assistant' });
+    const rawKey = process.env.GEMINI_API_KEY;
+    const apiKey = rawKey ? rawKey.trim().replace(/^["']|["']$/g, '') : '';
+    res.json({
+      ok: true,
+      service: 'dang-valley-assistant',
+      runtime: 'express',
+      nodeVersion: process.version,
+      model: (process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim(),
+      hasApiKey: Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY'),
+      apiKeyLength: apiKey ? apiKey.length : 0,
+      startsWithAIza: apiKey.startsWith('AIza'),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.get('/api/college-info', async (req, res) => {
@@ -88,10 +100,22 @@ async function startServer() {
       res.end();
     } catch (err) {
       const message = extractReadableError(err);
+      const rawKey = process.env.GEMINI_API_KEY;
+      const apiKey = rawKey ? rawKey.trim().replace(/^["']|["']$/g, '') : '';
+      const debug = {
+        runtime: 'express',
+        model: (process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim(),
+        nodeVersion: process.version,
+        hasApiKey: Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY'),
+        apiKeyLength: apiKey ? apiKey.length : 0,
+        startsWithAIza: apiKey.startsWith('AIza'),
+        rawError: err instanceof Error ? err.message : String(err),
+        timestamp: new Date().toISOString(),
+      };
       if (!res.headersSent) {
-        res.status(500).json({ error: message });
+        res.status(500).json({ error: message, debug });
       } else {
-        res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: message, debug })}\n\n`);
         res.end();
       }
     }

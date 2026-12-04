@@ -1,6 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { DANG_VALLEY_DATA } from '../src/data/collegeData';
-import { fetchLiveCollegePages } from '../lib/collegeAssistant';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET') {
@@ -11,22 +9,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    const url = new URL(req.url || '/', 'http://localhost');
-    const forceRefresh = url.searchParams.get('refresh') === 'true';
-    const live = await fetchLiveCollegePages(forceRefresh);
-
+    const r = await fetch('https://www.dangvalley.edu.np/', {
+      headers: { 'User-Agent': 'DangValleyVirtualAssistant/1.0' },
+    });
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
-        college: DANG_VALLEY_DATA,
-        liveSync: {
-          lastSyncedAt: live.lastSyncedAt,
-          sourceUrl: live.sourceUrl,
-          livePagesChecked: live.livePagesChecked,
-          liveNewsText: live.liveNewsText,
-          syncStatus: live.syncStatus,
-        },
+        ok: true,
+        source: 'https://www.dangvalley.edu.np/',
+        upstreamStatus: r.status,
+        checkedAt: new Date().toISOString(),
       })
     );
   } catch (err) {
@@ -34,7 +27,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
-        error: err instanceof Error ? err.message : 'Failed to load college information',
+        error: err instanceof Error ? err.message : 'Failed to reach dangvalley.edu.np',
       })
     );
   }

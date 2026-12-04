@@ -3,6 +3,8 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   GraduationCap,
   RotateCcw,
@@ -17,6 +19,7 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   isError?: boolean;
+  debugInfo?: string;
 }
 
 interface ChatPanelProps {
@@ -52,6 +55,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedDebugIds, setExpandedDebugIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -99,6 +103,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     } catch {
       // Clipboard API unavailable
     }
+  };
+
+  const toggleDebug = (id: string) => {
+    setExpandedDebugIds((prev) => ({
+      ...prev,
+      [id]: !(prev[id] ?? true),
+    }));
   };
 
   return (
@@ -157,14 +168,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             <div className="space-y-4 py-2">
               <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-4">
                 <p className="text-[13.5px] leading-relaxed text-zinc-200">
-                  Namaste! Welcome to the <strong className="font-semibold text-amber-300">Dang Valley College</strong> helpdesk. Ask me anything about our +2 Science, Management, and Education streams, Tribhuvan University BBS, SEE GPA scholarships, entrance exams, or campus facilities.
+                  Namaste! Welcome to the{' '}
+                  <strong className="font-semibold text-amber-300">Dang Valley College</strong>{' '}
+                  helpdesk. Ask me anything about our +2 Science, Management, and Education
+                  streams, Tribhuvan University BBS, SEE GPA scholarships, entrance exams, or campus
+                  facilities.
                 </p>
               </div>
 
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-zinc-400 px-1">
-                  Quick questions
-                </div>
+                <div className="text-[11px] font-medium text-zinc-400 px-1">Quick questions</div>
                 <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800/80 bg-zinc-900/40">
                   {MODAL_STARTERS.map((q) => (
                     <button
@@ -185,6 +198,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               const isUser = msg.role === 'user';
               const isLastAssistantStreaming =
                 !isUser && isStreaming && idx === messages.length - 1;
+              const debugExpanded = expandedDebugIds[msg.id] ?? true;
 
               if (isUser) {
                 return (
@@ -213,9 +227,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-[11px]">
-                        <span className="font-semibold text-zinc-200">
-                          Dang Valley Desk
-                        </span>
+                        <span className="font-semibold text-zinc-200">Dang Valley Desk</span>
                         <span aria-hidden="true" className="text-zinc-600">
                           ·
                         </span>
@@ -252,9 +264,54 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     </div>
 
                     {msg.isError ? (
-                      <div className="rounded-lg border border-red-500/30 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-                        <span className="font-semibold text-red-100">Unable to reply: </span>
-                        {msg.content}
+                      <div className="space-y-2 rounded-lg border border-red-500/35 bg-red-950/35 px-3.5 py-3 text-xs text-red-200">
+                        <div>
+                          <span className="font-semibold text-red-100">Unable to reply: </span>
+                          {msg.content}
+                        </div>
+
+                        {msg.debugInfo && (
+                          <div className="border-t border-red-500/25 pt-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleDebug(msg.id)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-red-200 hover:text-white"
+                              >
+                                {debugExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                                <span>Debug info</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(`dbg-${msg.id}`, msg.debugInfo || '')}
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-red-200 hover:bg-red-900/50 hover:text-white whitespace-nowrap shrink-0"
+                              >
+                                {copiedId === `dbg-${msg.id}` ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-amber-300" />
+                                    <span className="text-amber-300">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Copy Debug</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {debugExpanded && (
+                              <pre className="mt-2 max-h-48 overflow-auto rounded-md border border-red-500/20 bg-zinc-950/90 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap break-all">
+                                {msg.debugInfo}
+                              </pre>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ) : msg.content ? (
                       <MarkdownRenderer content={msg.content} />
