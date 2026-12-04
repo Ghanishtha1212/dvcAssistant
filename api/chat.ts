@@ -240,9 +240,15 @@ function extractReadableError(err: unknown): string {
   return extracted || 'Failed to generate assistant response.';
 }
 
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Too Many Requests');
+}
+
 export default async function handler(req: VercelRequest, res: ServerResponse) {
   let stage = 'init';
-  const model = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const configuredModel = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const attemptedModels: string[] = [];
   const rawKey = process.env.GEMINI_API_KEY;
   const apiKey = rawKey ? rawKey.trim().replace(/^["']|["']$/g, '') : '';
 
@@ -300,14 +306,41 @@ ${live.summary || 'Using verified baseline records from https://www.dangvalley.e
       parts: [{ text: m.content.trim() }],
     }));
 
-    const streamResponse = await ai.models.generateContentStream({
-      model,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
+    const candidateModels =
+      !process.env.GEMINI_MODEL && configuredModel === DEFAULT_GEMINI_MODEL
+        ? [DEFAULT_GEMINI_MODEL, 'gemini-3.1-flash-lite']
+        : [configuredModel];
+
+    let streamResponse: AsyncIterable<GenerateContentResponse> | null = null;
+    let lastErr: unknown = null;
+
+    for (const candidate of candidateModels) {
+      attemptedModels.push(candidate);
+      try {
+        streamResponse = await ai.models.generateContentStream({
+          model: candidate,
+          contents,
+          config:
+            candidate === 'gemini-3.1-flash-lite'
+              ? { systemInstruction }
+              : {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (isQuotaError(err) && candidate !== candidateModels[candidateModels.length - 1]) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!streamResponse) {
+      throw lastErr || new Error('Failed to open model stream.');
+    }
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -325,10 +358,12 @@ ${live.summary || 'Using verified baseline records from https://www.dangvalley.e
     res.end();
   } catch (err) {
     const message = extractReadableError(err);
+    const statusCode = isQuotaError(err) ? 429 : 500;
     const debug = {
       runtime: process.env.VERCEL ? 'vercel' : 'node',
       stage,
-      model,
+      model: configuredModel,
+      attemptedModels,
       nodeVersion: process.version,
       hasApiKey: Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY'),
       apiKeyLength: apiKey ? apiKey.length : 0,
@@ -338,7 +373,7 @@ ${live.summary || 'Using verified baseline records from https://www.dangvalley.e
     };
 
     if (!res.headersSent) {
-      res.statusCode = 500;
+      res.statusCode = statusCode;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ error: message, debug }));
     } else {

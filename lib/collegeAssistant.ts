@@ -198,32 +198,52 @@ function isTransientError(err: unknown): boolean {
   return msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand');
 }
 
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Too Many Requests');
+}
+
 export async function openChatStreamWithRetry(
   ai: GoogleGenAI,
   contents: Array<{ role: string; parts: Array<{ text: string }> }>,
   systemInstruction: string
 ): Promise<AsyncIterable<GenerateContentResponse>> {
-  const model = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await ai.models.generateContentStream({
-        model,
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-    } catch (err) {
-      if (attempt < maxAttempts && isTransientError(err)) {
-        await new Promise((r) => setTimeout(r, attempt * 800));
-        continue;
+  const configuredModel = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const candidateModels =
+    !process.env.GEMINI_MODEL && configuredModel === DEFAULT_GEMINI_MODEL
+      ? [DEFAULT_GEMINI_MODEL, 'gemini-3.1-flash-lite']
+      : [configuredModel];
+
+  let lastErr: unknown = null;
+  for (const model of candidateModels) {
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await ai.models.generateContentStream({
+          model,
+          contents,
+          config:
+            model === 'gemini-3.1-flash-lite'
+              ? { systemInstruction }
+              : {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+        });
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts && isTransientError(err)) {
+          await new Promise((r) => setTimeout(r, attempt * 800));
+          continue;
+        }
+        if (isQuotaError(err) && model !== candidateModels[candidateModels.length - 1]) {
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
-  throw new Error('Unable to connect to assistant service.');
+  throw lastErr || new Error('Unable to connect to assistant service.');
 }
 
 export function sanitizeMessages(messages: unknown): ChatTurn[] {
