@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, MessageSquare } from 'lucide-react';
 import { ChatPanel, type ChatMessage } from './components/ChatPanel';
+import { QuotaView, type QuotaApiResponse } from './components/QuotaView';
 
 function formatTimestamp(): string {
   return new Date().toLocaleTimeString([], {
@@ -28,7 +29,48 @@ const QUICK_TOPICS = [
   },
 ];
 
+function formatQuotaMarkdown(data: QuotaApiResponse): string {
+  const lines: string[] = [
+    '### Gemini API & Quota Status',
+    `- **API Key:** ${data.hasApiKey ? `Configured (${data.apiKeyLength} chars)` : 'Missing'}`,
+    `- **Primary Model:** \`${data.configuredModel}\``,
+  ];
+  if (data.fallbackModel) {
+    lines.push(`- **Automatic 429 Fallback:** \`${data.fallbackModel}\``);
+  }
+  lines.push(
+    `- **Live Remaining Dashboard:** [ai.dev/rate-limit](${data.officialDashboardUrl})`,
+    '',
+    data.exactRemainingNote
+  );
+
+  if (data.probes && data.probes.length > 0) {
+    lines.push('', '| Model | Status | Limit / Reset |', '| --- | --- | --- |');
+    for (const p of data.probes) {
+      const statusLabel =
+        p.status === 'available'
+          ? 'Available (200 OK)'
+          : p.status === 'quota_exceeded'
+          ? 'Quota Exhausted (429)'
+          : `Error (${p.httpStatus ?? 'Unknown'})`;
+      const extra =
+        [
+          p.quotaLimit ? `Limit: ${p.quotaLimit}/day` : '',
+          p.retryDelay ? `Retry in ${p.retryDelay}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '—';
+      lines.push(`| \`${p.model}\` | ${statusLabel} | ${extra} |`);
+    }
+  } else {
+    lines.push('', 'Tip: Type `/quota probe` to test live model availability right now, or open `/quota`.');
+  }
+
+  return lines.join('\n');
+}
+
 export default function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState<string>('');
@@ -36,6 +78,19 @@ export default function App() {
   const [bgError, setBgError] = useState<boolean>(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+      setPathname(nextPath);
+    }
+  }, []);
 
   const handleStopStreaming = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -78,6 +133,36 @@ export default function App() {
         timestamp: formatTimestamp(),
       };
 
+      // Handle /quota and /quota probe commands directly
+      const lower = text.toLowerCase();
+      if (lower === '/quota' || lower === '/quota probe') {
+        const shouldProbe = lower === '/quota probe';
+        setMessages((prev) => [...prev, userMessage, assistantPlaceholder]);
+        setIsStreaming(true);
+        try {
+          const res = await fetch(`/api/quota${shouldProbe ? '?probe=true' : ''}`);
+          const json = (await res.json()) as QuotaApiResponse;
+          if (!res.ok) {
+            throw new Error(json.error || `Quota check failed (${res.status})`);
+          }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: formatQuotaMarkdown(json) } : m
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to check quota status.';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: msg, isError: true } : m
+            )
+          );
+        } finally {
+          setIsStreaming(false);
+        }
+        return;
+      }
+
       const conversationHistory = [...messages, userMessage];
       setMessages([...conversationHistory, assistantPlaceholder]);
       setIsStreaming(true);
@@ -110,7 +195,7 @@ export default function App() {
               errMessage = parsedJson.error;
             }
           } catch {
-            // non-JSON response (e.g., Vercel HTML/text 500 error)
+            // non-JSON response
           }
 
           const debugPayload = {
@@ -195,7 +280,9 @@ export default function App() {
             ? err.message
             : 'Unable to reach the college desk right now.';
         const debugInfo =
-          err instanceof Error && 'debugInfo' in err && typeof (err as { debugInfo?: string }).debugInfo === 'string'
+          err instanceof Error &&
+          'debugInfo' in err &&
+          typeof (err as { debugInfo?: string }).debugInfo === 'string'
             ? (err as { debugInfo?: string }).debugInfo
             : JSON.stringify(
                 {
@@ -227,6 +314,8 @@ export default function App() {
     [inputValue, isStreaming, messages]
   );
 
+  const isQuotaRoute = pathname === '/quota';
+
   return (
     <div className="relative min-h-screen bg-zinc-950 text-zinc-100 flex flex-col overflow-x-hidden">
       {/* Animated Fading Side Background of Real Dang Valley College Campus */}
@@ -255,6 +344,7 @@ export default function App() {
             href="/"
             onClick={(e) => {
               e.preventDefault();
+              navigateTo('/');
               setIsChatOpen(false);
             }}
             className="font-display text-base font-bold tracking-tight text-amber-300 whitespace-nowrap shrink-0"
@@ -289,16 +379,26 @@ export default function App() {
               082-561664
             </a>
             <a
-              href="mailto:info@dangvalley.edu.np"
-              className="hover:text-amber-300 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              href="/quota"
+              onClick={(e) => {
+                e.preventDefault();
+                setIsChatOpen(false);
+                navigateTo('/quota');
+              }}
+              className={`hover:text-amber-300 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 ${
+                isQuotaRoute ? 'text-amber-300 underline' : ''
+              }`}
             >
-              Contact
+              Quota
             </a>
           </nav>
 
           <button
             type="button"
-            onClick={() => setIsChatOpen(true)}
+            onClick={() => {
+              if (isQuotaRoute) navigateTo('/');
+              setIsChatOpen(true);
+            }}
             className="rounded-md bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 whitespace-nowrap shrink-0"
           >
             Open Assistant
@@ -306,67 +406,70 @@ export default function App() {
         </div>
       </header>
 
-      {/* Clean Main Page — No Bottom Input or Footer */}
       <main className="relative z-10 flex flex-1 items-center">
-        <div className="mx-auto w-full max-w-6xl px-4 py-12 sm:px-6">
-          <div className="max-w-xl space-y-6">
-            <div className="space-y-2.5">
-              <div className="text-[11.5px] font-medium text-amber-400">
-                Dang Valley College &amp; Secondary School · Bharatpur, Ghorahi-15 · Est. 2057 B.S.
+        {isQuotaRoute ? (
+          <QuotaView onBack={() => navigateTo('/')} />
+        ) : (
+          <div className="mx-auto w-full max-w-6xl px-4 py-12 sm:px-6">
+            <div className="max-w-xl space-y-6">
+              <div className="space-y-2.5">
+                <div className="text-[11.5px] font-medium text-amber-400">
+                  Dang Valley College &amp; Secondary School · Bharatpur, Ghorahi-15 · Est. 2057 B.S.
+                </div>
+                <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-50 sm:text-[30px] leading-snug [text-wrap:balance]">
+                  Welcome to Dang Valley. Let’s help you find your path.
+                </h1>
+                <p className="text-[13.5px] leading-relaxed text-zinc-300">
+                  Whether you’re exploring +2 Science, Management, and Education, Tribhuvan
+                  University BBS, SEE GPA scholarships, or daily bus routes—our campus assistant is
+                  ready to answer your questions in English or Nepali.
+                </p>
               </div>
-              <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-50 sm:text-[30px] leading-snug [text-wrap:balance]">
-                Welcome to Dang Valley. Let’s help you find your path.
-              </h1>
-              <p className="text-[13.5px] leading-relaxed text-zinc-300">
-                Whether you’re exploring +2 Science, Management, and Education, Tribhuvan University
-                BBS, SEE GPA scholarships, or daily bus routes—our campus assistant is ready to
-                answer your questions in English or Nepali.
-              </p>
-            </div>
 
-            {/* Big Prominent Assistant CTA Button */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setIsChatOpen(true)}
-                className="group inline-flex items-center gap-3.5 rounded-xl bg-amber-400 px-7 py-4 text-sm sm:text-base font-semibold text-zinc-950 shadow-lg shadow-amber-500/15 transition-all hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 whitespace-nowrap"
-              >
-                <MessageSquare className="h-5 w-5 shrink-0" />
-                <span>
-                  {messages.length > 0 ? 'Continue Conversation' : 'Open Campus Assistant'}
-                </span>
-                <ArrowRight className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
-              </button>
-            </div>
-
-            {/* Compact Quick Topic Links */}
-            <div className="pt-2">
-              <div className="mb-2 text-[11px] font-medium text-zinc-400">
-                Or jump straight into a topic
+              {/* Big Prominent Assistant CTA Button */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsChatOpen(true)}
+                  className="group inline-flex items-center gap-3.5 rounded-xl bg-amber-400 px-7 py-4 text-sm sm:text-base font-semibold text-zinc-950 shadow-lg shadow-amber-500/15 transition-all hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 whitespace-nowrap"
+                >
+                  <MessageSquare className="h-5 w-5 shrink-0" />
+                  <span>
+                    {messages.length > 0 ? 'Continue Conversation' : 'Open Campus Assistant'}
+                  </span>
+                  <ArrowRight className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
+                </button>
               </div>
-              <div className="divide-y divide-zinc-800/80 border-y border-zinc-800/80 bg-zinc-950/45 backdrop-blur-[2px]">
-                {QUICK_TOPICS.map((item) => (
-                  <button
-                    key={item.category}
-                    type="button"
-                    onClick={() => handleSendMessage(item.label)}
-                    className="group flex w-full items-center justify-between gap-3 py-2.5 px-2 text-left transition-colors hover:bg-zinc-900/70"
-                  >
-                    <div className="min-w-0 flex-1 flex items-baseline gap-2.5">
-                      <span className="w-20 shrink-0 text-[11.5px] font-semibold text-amber-400">
-                        {item.category}
-                      </span>
-                      <span className="text-[12.5px] text-zinc-200 group-hover:text-white">
-                        {item.label}
-                      </span>
-                    </div>
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-amber-300" />
-                  </button>
-                ))}
+
+              {/* Compact Quick Topic Links */}
+              <div className="pt-2">
+                <div className="mb-2 text-[11px] font-medium text-zinc-400">
+                  Or jump straight into a topic
+                </div>
+                <div className="divide-y divide-zinc-800/80 border-y border-zinc-800/80 bg-zinc-950/45 backdrop-blur-[2px]">
+                  {QUICK_TOPICS.map((item) => (
+                    <button
+                      key={item.category}
+                      type="button"
+                      onClick={() => handleSendMessage(item.label)}
+                      className="group flex w-full items-center justify-between gap-3 py-2.5 px-2 text-left transition-colors hover:bg-zinc-900/70"
+                    >
+                      <div className="min-w-0 flex-1 flex items-baseline gap-2.5">
+                        <span className="w-20 shrink-0 text-[11.5px] font-semibold text-amber-400">
+                          {item.category}
+                        </span>
+                        <span className="text-[12.5px] text-zinc-200 group-hover:text-white">
+                          {item.label}
+                        </span>
+                      </div>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-amber-300" />
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
       </main>
 
       {/* Modal Virtual Assistant Chatbox */}

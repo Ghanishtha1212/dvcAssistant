@@ -13,6 +13,7 @@ import {
   openChatStreamWithRetry,
   sanitizeMessages,
 } from './lib/collegeAssistant';
+import quotaHandler from './api/quota';
 
 dotenv.config();
 
@@ -42,6 +43,10 @@ async function startServer() {
       startsWithAIza: apiKey.startsWith('AIza'),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/quota', (req, res) => {
+    quotaHandler(req, res);
   });
 
   app.get('/api/college-info', async (req, res) => {
